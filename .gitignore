@@ -1,0 +1,9 @@
+# Generated transmitter outputs
+waveforms/
+*.bin
+
+# MATLAB artifacts
+*.asv
+*.mat
+slprj/
+*.slxc
