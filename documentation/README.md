@@ -169,8 +169,13 @@ Each is its own figure window:
 - **Signal + jammer (example)** — one system's spectrum overlaid with its jammer.
 - **Composite time domain** — the summed passband waveform.
 - **Per-system spectrograms** (one per system) — frequency hopping within each band.
-- **Per-band diagnostics** (one per system) — constellations (linear mods) or
-  phase trajectories (FSK/GMSK), showing the impairments.
+- **Per-system diagnostics** (one per system) — a **nominal-vs-impaired**
+  comparison against each system's own ideal (error-free) reference:
+  constellations for the linear mods (ideal grid / decision points vs impaired
+  scatter from EVM and I/Q imbalance; the differential mods show the differential
+  constellation) and instantaneous phase over a few bits for the constant-envelope
+  mods (ideal vs deviation/BT error + symbol-clock jitter, exaggerated for
+  legibility).
 - **Per-comm time domain** — one stacked panel per system (before summing),
   sharing a common time axis.
 

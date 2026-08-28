@@ -915,20 +915,67 @@ if SHOW_PLOTS
               b.name, b.band, b.Nchan, b.fc0/1e9, b.hopSpacing/1e6));
     end
 
-    % --- Figures: per-band constellation / phase (one SEPARATE figure each) --
+    % --- Figures: per-system diagnostics, NOMINAL vs IMPAIRED (separate figs) --
+    % Every system is shown against its own ideal (error-free) reference, so the
+    % effect of that system's impairments is directly visible:
+    %   constant-envelope (BFSK/CPFSK/GMSK): instantaneous phase over a few bits
+    %       -- nominal vs impaired (deviation / phase / BT error + symbol jitter).
+    %   linear (DQPSK/DPSK/16-QAM): constellation sampled from the modulated
+    %       waveform -- ideal points vs impaired (EVM, I/Q imbalance, diff-phase).
+    % The nominal reference is the same bits re-modulated with all tolerances
+    % zeroed (local_nominalBand); rng is saved/restored so the main run is intact.
+    nBitPhase = 4;                                   % short bit-window for the phase view
     for k = 1:Nband
-        b = bands(k);
+        b   = bands(k);
+        bn  = local_nominalBand(b);                  % error-free twin
+        bz  = drawBurstValues(bn);                   % all-zero burst
         figure('Name',sprintf('Diagnostics %s',b.name),'Color','w');
         if ismember(b.mod, {'dqpsk','dpsk','qam16'})
-            sy = [b.diag.sym];                      % impaired symbol points
-            plot(real(sy), imag(sy), '.', 'Color', bandCols(k,:), 'MarkerSize',6);
+            bps = bitsPerSymOf(b.mod);
+            sOld = rng; rng(100+k);                  % reproducible constellation
+            bits = randi([0 1], 1, 400*bps);
+            bi   = drawBurstValues(b);
+            sI = modulateFrame(b,  bits, b.sps, fs, bi);
+            sN = modulateFrame(bn, bits, b.sps, fs, bz);
+            rng(sOld);
+            cI = local_symsAtCentres(sI, b.sps);
+            cN = local_symsAtCentres(sN, b.sps);
+            if strcmp(b.mod, 'qam16')                % absolute constellation
+                zN = cN; zI = cI; ttl = 'constellation';
+            else                                     % differential mods -> differential symbol
+                zN = cN(2:end).*conj(cN(1:end-1));   % (absolute phase walks; the decision
+                zI = cI(2:end).*conj(cI(1:end-1));   %  is on the phase DIFFERENCE)
+                ttl = 'differential constellation';
+            end
+            plot(real(zN), imag(zN), 'o', 'Color',[0 0 0], 'MarkerSize',6, 'LineWidth',1.2); hold on;
+            plot(real(zI), imag(zI), '.', 'Color', bandCols(k,:), 'MarkerSize',7);
             axis equal; grid on; xlabel('I'); ylabel('Q');
-            title(sprintf('%s (%s) constellation (IQ imbalance skews points)', b.name, b.band));
+            legend('nominal (ideal)','impaired','Location','northeastoutside');
+            title(sprintf('%s (%s) %s - nominal vs impaired (EVM, I/Q imbalance)', b.name, b.band, ttl));
         else
-            th = b.diag(1).theta;                   % phase trajectory, first dwell
-            plot((0:numel(th)-1)/b.sps, unwrap(th)*180/pi, 'Color', bandCols(k,:));
-            grid on; xlabel('symbols'); ylabel('\theta (deg)');
-            title(sprintf('%s (%s) phase trajectory (jitter warps phase)', b.name, b.band));
+            % Deployed phase-modulation tolerances are deliberately small; exaggerate
+            % them here so the per-bit effect is legible in a few-bit window.
+            bx = b;
+            [bx.fdevTolMode, bx.phaseTolMode, bx.BTtolMode] = deal('burst');
+            eb = bz;  eb.fdev = 0.12;  eb.phase = 0.10;  eb.BT = 0.25;
+            sOld = rng; rng(100+k);
+            bits = randi([0 1], 1, nBitPhase);
+            sI = modulateFrame(bx, bits, b.sps, fs, eb);
+            jit = 0.10*(2*rand(1,nBitPhase) - 1);         % per-bit symbol-clock jitter
+            sI = applySymbolJitter(sI, b.sps, jit);
+            sN = modulateFrame(bn, bits, b.sps, fs, bz);
+            rng(sOld);
+            if strcmp(b.mod,'bfsk')                   % phase resets each bit -> keep wrapped
+                thN = angle(sN)*180/pi; thI = angle(sI)*180/pi;
+            else                                      % continuous phase -> unwrap
+                thN = unwrap(angle(sN))*180/pi; thI = unwrap(angle(sI))*180/pi;
+            end
+            plot((0:numel(thN)-1)/b.sps, thN, 'Color',[0 0 0], 'LineWidth',1.4); hold on;
+            plot((0:numel(thI)-1)/b.sps, thI, '--', 'Color', bandCols(k,:), 'LineWidth',1.4);
+            grid on; xlabel('bits'); ylabel('phase (deg)');
+            legend('nominal','impaired (exaggerated)','Location','best');
+            title(sprintf('%s (%s) phase over %d bits - nominal vs impaired (deviation + jitter, exaggerated)', ...
+                          b.name, b.band, nBitPhase));
         end
     end
 
@@ -972,6 +1019,27 @@ function [Sdb, tSeg, fBin] = local_spectrogram(x, win, hopN, nfft, Ts, fs)
     Sdb  = 10*log10(S/max(S(:)) + 1e-12);
     tSeg = ((0:nseg-1)*hopN + win/2)*Ts;
     fBin = (0:nfft/2)*(fs/nfft);
+end
+
+function bn = local_nominalBand(b)
+%LOCAL_NOMINALBAND  Copy of a band with all impairment tolerances zeroed, giving
+%   an error-free (ideal) reference for the nominal-vs-impaired diagnostics.
+    bn = b;
+    z = {'fdevTol','phaseTol','BTtol','dphiErr','iqGainDB','iqPhaseDeg', ...
+         'evmPct','phNoiseRad','symTol','dopplerVel'};
+    for i = 1:numel(z)
+        if isfield(bn, z{i}), bn.(z{i}) = 0; end
+    end
+end
+
+function c = local_symsAtCentres(sBB, sps)
+%LOCAL_SYMSATCENTRES  Sample a pulse-shaped baseband waveform at its symbol
+%   centres (raised-cosine has zero ISI there), recovering the constellation
+%   points WITH the applied I/Q imbalance and phase noise.
+    N   = floor(numel(sBB)/sps);
+    idx = round(sps/2) + (0:N-1)*sps;
+    idx = idx(idx >= 1 & idx <= numel(sBB));
+    c   = sBB(idx);
 end
 
 function bits = buildFrameBits(msg, seqNo, modName, FR)
