@@ -7,3 +7,11 @@ waveforms/
 *.mat
 slprj/
 *.slxc
+
+# Article 2 (receiver) — regenerated artifacts
+*.slxc
+slprj/
+*_data.mat
+rx_results.mat
+article2_figs/
+sparams/slprj/
